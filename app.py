@@ -6,6 +6,13 @@ import pandas as pd
 import streamlit as st
 from supabase import create_client
 
+st.set_page_config(
+    page_title="Valorador de contratos",
+    page_icon="📊",
+    layout="wide",
+    initial_sidebar_state="expanded",
+)
+
 # La aplicación usa Supabase para que todos los usuarios compartan los mismos perfiles.
 def get_secret(name, default=""):
     try:
@@ -18,25 +25,13 @@ SUPABASE_URL = get_secret("SUPABASE_URL")
 SUPABASE_KEY = get_secret("SUPABASE_SERVICE_ROLE_KEY")
 APP_PASSWORD = get_secret("APP_PASSWORD")
 
-st.write("Diagnóstico de configuración:")
-st.write("SUPABASE_URL configurada:", bool(SUPABASE_URL))
-st.write("SUPABASE_KEY configurada:", bool(SUPABASE_KEY))
-st.write("APP_PASSWORD configurada:", bool(APP_PASSWORD))
-
 @st.cache_resource
-def get_supabase_client():
-    if not SUPABASE_URL or not SUPABASE_KEY:
+def get_supabase_client(url, key):
+    if not url or not key:
         return None
-    return create_client(SUPABASE_URL, SUPABASE_KEY)
+    return create_client(url, key)
 
-supabase = get_supabase_client()
-
-st.set_page_config(
-    page_title="Valorador de contratos",
-    page_icon="📊",
-    layout="wide",
-    initial_sidebar_state="expanded",
-)
+supabase = get_supabase_client(SUPABASE_URL, SUPABASE_KEY)
 
 st.markdown("""
 <style>
