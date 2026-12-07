@@ -18,6 +18,11 @@ SUPABASE_URL = get_secret("SUPABASE_URL")
 SUPABASE_KEY = get_secret("SUPABASE_SERVICE_ROLE_KEY")
 APP_PASSWORD = get_secret("APP_PASSWORD")
 
+st.write("Diagnóstico de configuración:")
+st.write("SUPABASE_URL configurada:", bool(SUPABASE_URL))
+st.write("SUPABASE_KEY configurada:", bool(SUPABASE_KEY))
+st.write("APP_PASSWORD configurada:", bool(APP_PASSWORD))
+
 @st.cache_resource
 def get_supabase_client():
     if not SUPABASE_URL or not SUPABASE_KEY:
