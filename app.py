@@ -5,6 +5,7 @@ from pathlib import Path
 import pandas as pd
 import streamlit as st
 from supabase import create_client
+from cotizaciones import agregar_valor_cotizacion, render_cotizaciones
 
 st.set_page_config(
     page_title="Valorador de contratos",
@@ -312,6 +313,7 @@ def render_normal():
         st.dataframe(make_table(rows), use_container_width=True, hide_index=True, height=520)
         csv = pd.DataFrame(rows, columns=["Concepto", "Base de cálculo", "Porcentaje", "Valor"])[["Concepto", "Valor"]].to_csv(index=False).encode("utf-8-sig")
         st.download_button("⬇ Descargar resultado en CSV", csv, "valoracion_normal.csv", "text/csv", use_container_width=True)
+        agregar_valor_cotizacion(grand_total, profile)
 
 def render_inverse():
     st.markdown('<div class="section-title">Valoración inversa · De gran total a costo directo</div>', unsafe_allow_html=True)
@@ -420,7 +422,7 @@ with st.sidebar:
     st.markdown("**Nota de seguridad**")
     st.caption("El acceso está protegido con una contraseña compartida. Usa únicamente información autorizada por la empresa.")
 
-contracts_tab, normal_tab, inverse_tab, guide_tab = st.tabs(["📁 Contratos", "🧮 Valoración normal", "↩️ Valoración inversa", "ℹ️ Guía de uso"])
+contracts_tab, normal_tab, inverse_tab, guide_tab, cotizaciones_tab = st.tabs(["📁 Contratos", "🧮 Valoración normal", "↩️ Valoración inversa", "ℹ️ Guía de uso", "📄 Cotizaciones"])
 with contracts_tab:
     render_contracts()
 with normal_tab:
@@ -440,3 +442,6 @@ with guide_tab:
     **Importante sobre la lógica del Excel:** el costo de conductor se trata como un valor fijo, no como porcentaje. En la hoja normal, administración, operación y ventas se calculan sobre el costo directo; los conceptos desde imprevistos hasta utilidad se calculan sobre el TOTAL. En la hoja inversa se mantiene el despeje indicado por las fórmulas originales.
     """)
     st.warning("La aplicación replica las fórmulas identificadas en el archivo entregado. Antes de usar resultados para presentar ofertas o comprometer valores contractuales, valida los porcentajes y el tratamiento tributario aplicable.")
+
+with cotizaciones_tab:
+    render_cotizaciones(supabase)
