@@ -19,6 +19,23 @@ DEFAULTS = json.loads((BASE / "cotizacion_defaults.json").read_text(encoding="ut
 TIPOS = ["Pickup doble cabina", "Camioneta SUV", "Automóvil", "Campero", "Van", "Microbús", "Buseta", "Bus", "Otro"]
 MESES = "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre".split()
 
+UNIDADES = {"Mensual": ("mensual", "mes"), "Día": ("diario", "día"), "Hora": ("por hora", "hora")}
+
+def unidad(item):
+    return UNIDADES[item.get("unidad", "Mensual")]
+
+def cantidad_flota(items, modo="Mismos vehículos"):
+    cantidades = [int(i["cantidad"]) for i in items]
+    if not cantidades:
+        return 0
+    return sum(cantidades) if modo == "Vehículos diferentes" else max(cantidades)
+
+def cantidad_texto(n):
+    return f"{n} vehículo" if n == 1 else f"{n} vehículos"
+
+def disponibilidad_prefijo(n):
+    return f"Para el {cantidad_texto(n)}" if n == 1 else f"Para los {cantidad_texto(n)}"
+
 def pesos(v):
     return int(Decimal(str(v)).quantize(Decimal("1"), rounding=ROUND_HALF_UP))
 
@@ -31,7 +48,7 @@ def agregar_valor_cotizacion(valor, perfil):
             st.warning("La tarifa debe ser positiva.")
             return
         st.session_state.setdefault("cot_items", []).append(
-            {"id": str(uuid.uuid4()), "tipo": TIPOS[0], "cantidad": 1, "descripcion": "", "valor": pesos(valor)})
+            {"id": str(uuid.uuid4()), "tipo": TIPOS[0], "cantidad": 1, "descripcion": "", "valor": pesos(valor), "unidad": "Mensual"})
         st.success(f"Valor unitario {moneda(valor)} agregado desde {perfil}. Abre Cotizaciones para completarlo.")
 
 def _replace(p, key, value):
@@ -71,14 +88,24 @@ def generar_documento(data, items):
     _multiline(doc,"DESCRIPCION_VEHICULO",data["vehiculo"])
     _multiline(doc,"GARANTIAS",data["garantias"])
     table = doc.tables[1]
+    unidades = {unidad(i)[0] for i in items}
+    mixta = len(unidades) > 1
+    etiqueta = next(iter(unidades)) if not mixta else ""
+    for c, label in zip(table.rows[1].cells[3:], [
+        ("Valor unitario por hora" if etiqueta == "por hora" else f"Valor {etiqueta} unitario") if etiqueta else "Valor unitario",
+        ("Valor total por hora" if etiqueta == "por hora" else f"Valor {etiqueta} total") if etiqueta else "Valor total"]):
+        runs = c.paragraphs[0].runs
+        runs[0].text = label
+        for r in runs[1:]:
+            r.text = ""
     model = deepcopy(table.rows[2]._tr)
     table._tbl.remove(table.rows[2]._tr)
     for item in items:
         tr = deepcopy(model); table._tbl.append(tr)
         row = table.rows[-1]
         values = {"TIPO_VEHICULO": item["tipo"], "CANTIDAD": item["cantidad"],
-            "DESCRIPCION_ITEM": item["descripcion"], "VALOR_UNITARIO": moneda(item["valor"]),
-            "VALOR_TOTAL": moneda(item["valor"] * item["cantidad"])}
+            "DESCRIPCION_ITEM": item["descripcion"], "VALOR_UNITARIO": moneda(item["valor"]) + (f" / {unidad(item)[1]}" if mixta else ""),
+            "VALOR_TOTAL": moneda(item["valor"] * item["cantidad"]) + (f" / {unidad(item)[1]}" if mixta else "")}
         for c,(k,v) in zip(row.cells,values.items()):
             assert _replace(c.paragraphs[0], k, v), k
     for row in doc.tables[2].rows:
@@ -94,7 +121,7 @@ def generar_documento(data, items):
 def registro(data,items,uid):
     # Mantener cada tarifa por separado: no sumar vigencias alternativas.
     requerimiento = " | ".join(f'{i["cantidad"]} × {i["tipo"]}: {i["descripcion"]}' for i in items)
-    valor = " | ".join(f'{i["descripcion"]}: {moneda(i["valor"] * i["cantidad"])} / mes' for i in items)
+    valor = " | ".join(f'{i["descripcion"]}: {moneda(i["valor"] * i["cantidad"])} / {unidad(i)[1]}' for i in items)
     return {"id":uid,"fecha":data["fecha"].isoformat(),"cliente":data["cliente"],
             "requerimiento":requerimiento,"valor":valor}
 
@@ -146,10 +173,10 @@ def render_cotizaciones(client):
     crear,hist=st.tabs(["Nueva cotización","Registro"])
     with crear:
         st.button("Nueva cotización (limpiar formulario)", key="cot_reset", on_click=_reset_draft)
-        st.caption("Los valores importados del valorador deben corresponder a una tarifa mensual por vehículo.")
+        st.caption("Selecciona la unidad de tarifa de cada ítem: mensual, día u hora. El valorador aporta el valor unitario por vehículo.")
         items=st.session_state.setdefault("cot_items",[])
         if st.button("Agregar ítem manual",key="cot_add"):
-            items.append({"id":str(uuid.uuid4()),"tipo":TIPOS[0],"cantidad":1,"descripcion":"","valor":0})
+            items.append({"id":str(uuid.uuid4()),"tipo":TIPOS[0],"cantidad":1,"descripcion":"","valor":0,"unidad":"Mensual"})
         for item in list(items):
             uid=item["id"]
             with st.container(border=True):
@@ -159,10 +186,19 @@ def render_cotizaciones(client):
                 if item["tipo"]=="Otro":
                     item["otro"]=st.text_input("Especificar tipo",key=f"cot_otro_{uid}")
                 item["descripcion"]=st.text_input("Descripción del ítem / vigencia",value=item["descripcion"],key=f"cot_desc_{uid}")
-                item["valor"]=st.number_input("Valor mensual unitario (COP)",min_value=0,value=int(item["valor"]),step=1000,key=f"cot_val_{uid}")
-                st.write("**Valor mensual total:** "+moneda(item["cantidad"]*item["valor"]))
+                item["unidad"]=st.selectbox("Unidad de tarifa",list(UNIDADES),index=list(UNIDADES).index(item.get("unidad","Mensual")),key=f"cot_unidad_{uid}")
+                item["valor"]=st.number_input(f"Valor unitario por {unidad(item)[1]} (COP)",min_value=0,value=int(item["valor"]),step=1000,key=f"cot_val_{uid}")
+                st.write(f"**Valor total por {unidad(item)[1]}:** "+moneda(item["cantidad"]*item["valor"]))
                 if st.button("Eliminar ítem",key=f"cot_del_{uid}"):
                     items.remove(item);st.rerun()
+        modo = "Mismos vehículos"
+        if len(items)>1:
+            modo=st.radio("¿Los ítems corresponden a los mismos vehículos o a vehículos diferentes?",
+                ["Mismos vehículos","Vehículos diferentes","Cantidad real diferente"],key="cot_modo_flota",
+                help="Mismos vehículos: se toma la mayor cantidad de los ítems (por ejemplo, dos vigencias). Vehículos diferentes: se suman las cantidades.")
+        n=cantidad_flota(items,modo)
+        if modo=="Cantidad real diferente":
+            n=st.number_input("Cantidad real de vehículos",min_value=1,value=max(1,n),step=1,key="cot_flota_manual")
         st.subheader("Información general")
         fecha=st.date_input("Fecha",datetime.now(ZoneInfo("America/Bogota")).date(),key="cot_fecha")
         cliente=st.text_input("Destinatario / cliente",key="cot_cliente")
@@ -173,18 +209,22 @@ def render_cotizaciones(client):
         vehiculo=st.text_area("Descripción del vehículo (una condición por línea)",DEFAULTS["vehiculo"],height=200,key="cot_veh")
         garantias=st.text_area("Se garantiza (una condición por línea)",DEFAULTS["garantias"],height=250,key="cot_gar")
         st.subheader("Especificaciones técnicas")
-        st.caption("Verifica tipo y cantidad reales; no sumes las cantidades de distintas vigencias si son los mismos vehículos.")
+        st.caption("Cantidad sincronizada con la oferta económica. En varios ítems, se aplica la modalidad de flota indicada arriba.")
         tipo_tec=st.text_input("Tipo de vehículo",DEFAULTS["tipo_tec"],key="cot_tec_tipo")
-        cantidad_tec=st.text_input("Cantidad de vehículos",DEFAULTS["cantidad_tec"],key="cot_tec_cant")
+        cantidad_tec=cantidad_texto(n) + "."
+        st.write("**Cantidad de vehículos:** " + cantidad_tec)
         modelo=st.text_input("Modelo",DEFAULTS["modelo"],key="cot_tec_model")
-        disponibilidad=st.text_area("Disponibilidad",DEFAULTS["disponibilidad"],key="cot_tec_disp")
+        resto_default="disponibilidad permanente, "+DEFAULTS["disponibilidad"].split(",",1)[1].strip()
+        resto=st.text_area("Disponibilidad: horario, días y demás condiciones",resto_default,key="cot_tec_disp_cond")
+        disponibilidad=disponibilidad_prefijo(n)+(": "+resto.strip() if resto.strip() else ".")
+        st.caption("Así aparecerá en la matriz: "+disponibilidad)
         data=dict(fecha=fecha,cliente=cliente.strip(),vigencia=vigencia,dias=dias,servicio=servicio,vehiculo=vehiculo,garantias=garantias,tipo_tec=tipo_tec,cantidad_tec=cantidad_tec,modelo=modelo,disponibilidad=disponibilidad)
         clean=[dict(i,tipo=i.get("otro","").strip() if i["tipo"]=="Otro" else i["tipo"]) for i in items]
         if clean:
-            st.dataframe(pd.DataFrame([{"Tipo":i["tipo"],"Cantidad":i["cantidad"],"Descripción":i["descripcion"],"Unitario":moneda(i["valor"]),"Total mensual":moneda(i["valor"]*i["cantidad"])} for i in clean]),hide_index=True,use_container_width=True)
+            st.dataframe(pd.DataFrame([{"Tipo":i["tipo"],"Cantidad":i["cantidad"],"Descripción":i["descripcion"],"Unidad":unidad(i)[1],"Unitario":moneda(i["valor"]),"Total":moneda(i["valor"]*i["cantidad"])} for i in clean]),hide_index=True,use_container_width=True)
         fingerprint=hashlib.sha256(json.dumps([data,clean],default=str,sort_keys=True,ensure_ascii=False).encode()).hexdigest()
         if st.button("Generar cotización",type="primary",key="cot_generar"):
-            if not all(str(v).strip() for v in data.values()) or not clean or any(not i["tipo"] or not i["descripcion"].strip() or i["valor"]<=0 for i in clean):
+            if not all(str(v).strip() for v in data.values()) or not resto.strip() or not clean or any(not i["tipo"] or not i["descripcion"].strip() or i["valor"]<=0 for i in clean):
                 st.error("Completa todos los campos y agrega al menos un ítem con valor positivo.")
             else:
                 try:
