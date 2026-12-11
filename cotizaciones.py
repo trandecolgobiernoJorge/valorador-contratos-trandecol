@@ -239,7 +239,7 @@ def render_cotizaciones(client):
                     st.error("No fue posible completar la generación y el registro. Verifica la plantilla y la tabla SQL; puedes reintentar.")
         result=st.session_state.get("cot_result",{})
         if result.get("fingerprint")==fingerprint and result.get("saved"):
-            st.download_button("Descargar cotización Word",result["bytes"],f"cotizacion_{fecha.isoformat()}.docx","application/vnd.openxmlformats-officedocument.wordprocessingml.document",key="cot_descarga")
+            st.download_button("Descargar cotización Word",result["bytes"],f"cotizacion_{fecha.isoformat()}_{re.sub(r'[^\\w-]+', '_', cliente).strip('_')}.docx","application/vnd.openxmlformats-officedocument.wordprocessingml.document",key="cot_descarga")
         elif result and result.get("fingerprint")!=fingerprint:
             st.info("La información cambió. Genera nuevamente el documento.")
     with hist: _historial(client)
