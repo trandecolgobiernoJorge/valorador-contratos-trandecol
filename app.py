@@ -1,3 +1,4 @@
+import math
 import os
 import json
 from pathlib import Path
@@ -298,7 +299,7 @@ def render_normal():
     for key in base_total_keys:
         rows.append((key, "TOTAL (C18)", rates[key], total * rates[key] / 100))
     iva = total * rates["IVA"] / 100
-    grand_total = total + iva
+    grand_total = math.ceil((total + iva) / 1000) * 1000
     rows.extend([("TOTAL", "Subtotal / (1 - % sobre TOTAL)", None, total),
                  ("IVA", "TOTAL", rates["IVA"], iva),
                  ("GRAN TOTAL", "TOTAL + IVA", None, grand_total)])
