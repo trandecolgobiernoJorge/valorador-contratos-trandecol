@@ -398,7 +398,7 @@ def render_inverse():
 app_password = APP_PASSWORD
 if app_password:
     if not st.session_state.get("authenticated", False):
-        st.markdown('<div class="hero"><h1>Valorador de contratos</h1><p>Herramienta de valoración económica · Trandecol 2027</p></div>', unsafe_allow_html=True)
+        st.markdown('<div class="hero"><h1>Valorador de contratos - 2027</h1><p>Herramienta de valoración económica · Trandecol 2027</p></div>', unsafe_allow_html=True)
         entered = st.text_input("Contraseña de acceso", type="password")
         if st.button("Ingresar", type="primary"):
             if entered == app_password:
