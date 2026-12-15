@@ -9,6 +9,9 @@ import json
 import hashlib
 import uuid
 import re
+import shutil
+import subprocess
+from tempfile import TemporaryDirectory
 import pandas as pd
 import streamlit as st
 from docx import Document
@@ -117,6 +120,30 @@ def generar_documento(data, items):
     if re.search(r"\{\{[A-Z_]+\}\}",remaining):
         raise ValueError("La plantilla contiene campos sin completar.")
     buf = BytesIO(); doc.save(buf); return buf.getvalue()
+
+def convertir_a_pdf(documento_word):
+    """Convierte el Word generado, sin alterar ni guardar datos en Supabase."""
+    ejecutable = shutil.which("libreoffice") or shutil.which("soffice")
+    if not ejecutable:
+        raise RuntimeError("LibreOffice no está instalado.")
+    with TemporaryDirectory(prefix="cot_pdf_") as carpeta:
+        ruta = Path(carpeta)
+        entrada = ruta / "cotizacion.docx"
+        salida = ruta / "cotizacion.pdf"
+        entrada.write_bytes(documento_word)
+        proceso = subprocess.run(
+            [ejecutable, "-env:UserInstallation=" + (ruta / "perfil").as_uri(),
+             "--headless", "--convert-to", "pdf:writer_pdf_Export",
+             "--outdir", str(ruta), str(entrada)],
+            capture_output=True, timeout=90, check=False,
+        )
+        if proceso.returncode != 0 or not salida.is_file():
+            raise RuntimeError("No se pudo convertir la cotización a PDF.")
+        pdf = salida.read_bytes()
+        if not pdf.startswith(b"%PDF-"):
+            raise RuntimeError("La conversión no produjo un PDF válido.")
+        return pdf
+
 
 def registro(data,items,uid):
     # Mantener cada tarifa por separado: no sumar vigencias alternativas.
@@ -238,18 +265,32 @@ def render_cotizaciones(client):
                 except Exception:
                     st.error("No fue posible completar la generación y el registro. Verifica la plantilla y la tabla SQL; puedes reintentar.")
         result=st.session_state.get("cot_result",{})
-       
-        if result.get("fingerprint") == fingerprint and result.get("saved"):
-            nombre_cliente = re.sub(r"[^\w-]+", "_", cliente).strip("_")
-            st.download_button(
-                "Descargar cotización Word",
-                result["bytes"],
-                f"cotizacion_{fecha.isoformat()}_{nombre_cliente}.docx",
+        if result.get("fingerprint")==fingerprint and result.get("saved"):
+            nombre_cliente = re.sub(r"[^\w-]+", "_", cliente).strip("_")[:150] or "cliente"
+            nombre_base = f"cotizacion_{fecha.isoformat()}_{nombre_cliente}"
+            # Se convierte una sola vez por documento; las descargas no insertan registros.
+            if "pdf" not in result and not result.get("pdf_error"):
+                with st.spinner("Preparando PDF..."):
+                    try:
+                        result["pdf"] = convertir_a_pdf(result["bytes"])
+                    except Exception:
+                        result["pdf_error"] = True
+            col_word, col_pdf = st.columns(2)
+            col_word.download_button(
+                "Descargar cotización Word", result["bytes"], nombre_base + ".docx",
                 "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
                 key="cot_descarga"
             )
-        elif result and result.get("fingerprint") != fingerprint:
+            if "pdf" in result:
+                col_pdf.download_button(
+                    "Descargar cotización PDF", result["pdf"], nombre_base + ".pdf",
+                    "application/pdf", key="cot_descarga_pdf"
+                )
+            else:
+                col_pdf.warning("No fue posible preparar el PDF. El Word sigue disponible.")
+                if col_pdf.button("Reintentar PDF", key="cot_pdf_reintentar"):
+                    result.pop("pdf_error", None)
+                    st.rerun()
+        elif result and result.get("fingerprint")!=fingerprint:
             st.info("La información cambió. Genera nuevamente el documento.")
-    with hist:
-        _historial(client)
-
+    with hist: _historial(client)
