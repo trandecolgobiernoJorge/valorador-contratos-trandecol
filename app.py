@@ -1,5 +1,5 @@
-import math
 import os
+import math
 import json
 from pathlib import Path
 
@@ -251,6 +251,20 @@ def make_table(rows):
     df["Valor"] = df["Valor"].map(money)
     return df
 
+def calcular_precio_objetivo(subtotal, rates, base_total_keys, gran_total_objetivo):
+    """Despeja la utilidad como porcentaje del total antes de IVA."""
+    if gran_total_objetivo <= 0 or rates["IVA"] <= -100:
+        raise ValueError("El gran total objetivo debe ser positivo y el IVA válido.")
+    total = gran_total_objetivo / (1 + rates["IVA"] / 100)
+    costos_fijos_total = sum(total * rates[k] / 100 for k in base_total_keys if k != "Utilidad")
+    utilidad = total - subtotal - costos_fijos_total
+    # Evita mostrar una pérdida ínfima causada únicamente por coma flotante.
+    if math.isclose(utilidad, 0.0, abs_tol=1e-7):
+        utilidad = 0.0
+    porcentaje = utilidad / total * 100
+    return total, utilidad, porcentaje
+
+
 def render_normal():
     st.markdown('<div class="section-title">Valoración normal · De costo directo a gran total</div>', unsafe_allow_html=True)
     left, right = st.columns([0.9, 1.5], gap="large")
@@ -270,6 +284,19 @@ def render_normal():
         profile, rates = contract_selector("normal")
         if rates is None:
             return
+        usar_objetivo = st.checkbox(
+            "Calcular utilidad con precio objetivo",
+            key="normal_usar_objetivo",
+            help="Mantiene todos los rubros del contrato excepto la utilidad, que se calcula para alcanzar el gran total indicado.",
+        )
+        objetivo = None
+        if usar_objetivo:
+            objetivo = st.number_input(
+                "Gran total objetivo (incluido IVA)",
+                min_value=1, value=10000000, step=1000,
+                format="%d", key="normal_precio_objetivo",
+                help="Precio máximo de oferta en pesos. En esta modalidad se respeta el valor exacto, sin redondearlo hacia arriba.",
+            )
 
     # Replica de fórmulas de la hoja normal:
     # C5:C7 = porcentaje * C3; C8 = SUM(C3:C7)
@@ -283,11 +310,24 @@ def render_normal():
         "Imprevistos", "Estampillas", "Otros costos", "Legalización",
         "Incentivos", "Pólizas", "Costo Financiero", "Industria y Comercio", "Utilidad"
     ]
-    total_rate = sum(rates[k] for k in base_total_keys) / 100
-    if total_rate >= 1:
-        st.error("La suma de los porcentajes calculados sobre el TOTAL debe ser inferior al 100%.")
-        return
-    total = subtotal / (1 - total_rate)
+    # Copia local: la utilidad calculada no modifica el contrato guardado.
+    rates = rates.copy()
+    utilidad_contrato = rates["Utilidad"]
+    utilidad_objetivo = None
+    if usar_objetivo:
+        try:
+            total, utilidad_objetivo, rates["Utilidad"] = calcular_precio_objetivo(
+                subtotal, rates, base_total_keys, objetivo
+            )
+        except ValueError as exc:
+            st.error(str(exc))
+            return
+    else:
+        total_rate = sum(rates[k] for k in base_total_keys) / 100
+        if total_rate >= 1:
+            st.error("La suma de los porcentajes calculados sobre el TOTAL debe ser inferior al 100%.")
+            return
+        total = subtotal / (1 - total_rate)
     base_rows = [
         ("Costo directo", "Entrada", None, direct_cost),
         ("Costo de conductor", "Valor fijo", None, conductor),
@@ -299,7 +339,8 @@ def render_normal():
     for key in base_total_keys:
         rows.append((key, "TOTAL (C18)", rates[key], total * rates[key] / 100))
     iva = total * rates["IVA"] / 100
-    grand_total = math.ceil((total + iva) / 1000) * 1000
+    # En precio objetivo no se redondea hacia arriba: no debe superar el presupuesto.
+    grand_total = objetivo if usar_objetivo else math.ceil((total + iva) / 1000) * 1000
     rows.extend([("TOTAL", "Subtotal / (1 - % sobre TOTAL)", None, total),
                  ("IVA", "TOTAL", rates["IVA"], iva),
                  ("GRAN TOTAL", "TOTAL + IVA", None, grand_total)])
@@ -310,6 +351,20 @@ def render_normal():
         m1.metric("Costo directo", money(direct_cost))
         m2.metric("TOTAL antes de IVA", money(total))
         m3.metric("GRAN TOTAL", money(grand_total))
+        if usar_objetivo:
+            col_utilidad, col_porcentaje = st.columns(2)
+            col_utilidad.metric("Utilidad calculada", money(utilidad_objetivo))
+            col_porcentaje.metric(
+                "Utilidad calculada (%)", percent(rates["Utilidad"]),
+                delta=f"{rates['Utilidad'] - utilidad_contrato:+.2f} p.p.",
+            )
+            st.caption(f"Utilidad del contrato: {percent(utilidad_contrato)}. El ajuste es solo para esta valoración.")
+            if utilidad_objetivo < 0:
+                st.error("El precio objetivo no cubre todos los costos. La utilidad calculada es negativa (pérdida).")
+            elif utilidad_objetivo == 0:
+                st.warning("El precio objetivo cubre los costos, pero no genera utilidad.")
+            else:
+                st.success("Precio objetivo alcanzado conservando los demás porcentajes del contrato.")
         st.markdown("**Desglose de conceptos**")
         st.dataframe(make_table(rows), use_container_width=True, hide_index=True, height=520)
         csv = pd.DataFrame(rows, columns=["Concepto", "Base de cálculo", "Porcentaje", "Valor"])[["Concepto", "Valor"]].to_csv(index=False).encode("utf-8-sig")
@@ -398,7 +453,7 @@ def render_inverse():
 app_password = APP_PASSWORD
 if app_password:
     if not st.session_state.get("authenticated", False):
-        st.markdown('<div class="hero"><h1>Valorador de contratos - 2027</h1><p>Herramienta de valoración económica · Trandecol 2027</p></div>', unsafe_allow_html=True)
+        st.markdown('<div class="hero"><h1>Valorador de contratos</h1><p>Herramienta de valoración económica · Trandecol</p></div>', unsafe_allow_html=True)
         entered = st.text_input("Contraseña de acceso", type="password")
         if st.button("Ingresar", type="primary"):
             if entered == app_password:
