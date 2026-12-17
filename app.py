@@ -1,5 +1,8 @@
 import os
 import math
+import hmac
+import hashlib
+import time
 import json
 from pathlib import Path
 
@@ -25,15 +28,82 @@ def get_secret(name, default=""):
 
 SUPABASE_URL = get_secret("SUPABASE_URL")
 SUPABASE_KEY = get_secret("SUPABASE_SERVICE_ROLE_KEY")
-APP_PASSWORD = get_secret("APP_PASSWORD")
+PERFILES_ACCESO = {
+    "Líder de Gobierno": "APP_PASSWORD_LIDER",
+    "Director de Gobierno": "APP_PASSWORD_DIRECTOR",
+    "Comercial 1": "APP_PASSWORD_COMERCIAL_1",
+    "Comercial 2": "APP_PASSWORD_COMERCIAL_2",
+    "Comercial 3": "APP_PASSWORD_COMERCIAL_3",
+    "Comercial 4": "APP_PASSWORD_COMERCIAL_4",
+}
+GOBIERNO = {"Líder de Gobierno", "Director de Gobierno"}
+
+
+def accesos_validos():
+    claves = {nombre: get_secret(secreto) for nombre, secreto in PERFILES_ACCESO.items()}
+    if any(not isinstance(v, str) or len(v) < 12 or v.upper().startswith("REEMPLAZAR") for v in claves.values()):
+        return {}
+    if len(set(claves.values())) != len(claves):
+        return {}
+    return claves
+
+
+def firma_sesion(perfil, clave):
+    return hashlib.sha256((perfil + "\0" + clave).encode("utf-8")).hexdigest()
+
+
+def perfil_autenticado(claves, sesion):
+    perfil = sesion.get("acceso_perfil")
+    firma = sesion.get("acceso_firma")
+    if perfil not in claves or not isinstance(firma, str):
+        return None
+    return perfil if hmac.compare_digest(firma, firma_sesion(perfil, claves[perfil])) else None
+
+
+def cerrar_sesion():
+    # Impide que otro usuario herede cotizaciones, resultados o datos del formulario.
+    st.session_state.clear()
+
+
+def autenticar():
+    claves = accesos_validos()
+    if not claves:
+        st.error("Configura seis contraseñas de acceso diferentes (mínimo 12 caracteres) en los Secrets de Streamlit.")
+        st.stop()
+    perfil = perfil_autenticado(claves, st.session_state)
+    if perfil:
+        return perfil
+    st.session_state.pop("acceso_perfil", None)
+    st.session_state.pop("acceso_firma", None)
+    st.markdown('<div class="hero"><h1>Valorador de contratos</h1><p>Herramienta de valoración económica · Trandecol</p></div>', unsafe_allow_html=True)
+    with st.form("form_acceso", clear_on_submit=True):
+        seleccionado = st.selectbox("Perfil", list(PERFILES_ACCESO))
+        entered = st.text_input("Contraseña de acceso", type="password")
+        submit = st.form_submit_button("Ingresar", type="primary")
+    if submit:
+        if time.monotonic() < st.session_state.get("acceso_bloqueo", 0):
+            st.warning("Espera unos segundos antes de volver a intentar.")
+        elif hmac.compare_digest(entered.encode("utf-8"), claves[seleccionado].encode("utf-8")):
+            cerrar_sesion()
+            st.session_state["acceso_perfil"] = seleccionado
+            st.session_state["acceso_firma"] = firma_sesion(seleccionado, claves[seleccionado])
+            st.rerun()
+        else:
+            st.session_state["acceso_bloqueo"] = time.monotonic() + 3
+            st.error("Perfil o contraseña incorrectos.")
+    st.stop()
+
+
+def exigir_gobierno():
+    if perfil_activo not in GOBIERNO:
+        st.error("No tienes permisos para acceder a esta función.")
+        st.stop()
 
 @st.cache_resource
 def get_supabase_client(url, key):
     if not url or not key:
         return None
     return create_client(url, key)
-
-supabase = get_supabase_client(SUPABASE_URL, SUPABASE_KEY)
 
 st.markdown("""
 <style>
@@ -108,7 +178,8 @@ def load_profiles():
             data = result.data[0].get("profiles") or {}
             return data if isinstance(data, dict) and data else default_profiles()
         data = default_profiles()
-        supabase.table("valorador_config").upsert({"id": 1, "profiles": data}).execute()
+        if perfil_activo in GOBIERNO:
+            supabase.table("valorador_config").upsert({"id": 1, "profiles": data}).execute()
         return data
     except Exception as exc:
         st.error(f"No fue posible consultar Supabase: {exc}")
@@ -116,13 +187,12 @@ def load_profiles():
         st.stop()
 
 def save_profiles(data):
+    exigir_gobierno()
     try:
         supabase.table("valorador_config").upsert({"id": 1, "profiles": data}).execute()
     except Exception as exc:
         st.error(f"No fue posible guardar los perfiles en Supabase: {exc}")
         st.stop()
-
-profiles = load_profiles()
 
 def money(value):
     return "$ " + f"{value:,.0f}".replace(",", ".")
@@ -142,6 +212,7 @@ def contract_selector(mode):
 
 
 def render_contracts():
+    exigir_gobierno()
     st.markdown('<div class="section-title">Administración de contratos y porcentajes</div>', unsafe_allow_html=True)
     st.caption("Crea contratos y configura sus porcentajes para valoración normal e inversa. En las pestañas de valoración los porcentajes permanecerán ocultos.")
 
@@ -372,6 +443,7 @@ def render_normal():
         agregar_valor_cotizacion(grand_total, profile)
 
 def render_inverse():
+    exigir_gobierno()
     st.markdown('<div class="section-title">Valoración inversa · De gran total a costo directo</div>', unsafe_allow_html=True)
     left, right = st.columns([0.9, 1.5], gap="large")
     with left:
@@ -449,19 +521,10 @@ def render_inverse():
         csv = pd.DataFrame(rows, columns=["Concepto", "Base de cálculo", "Porcentaje", "Valor"])[["Concepto", "Valor"]].to_csv(index=False).encode("utf-8-sig")
         st.download_button("⬇ Descargar resultado en CSV", csv, "valoracion_inversa.csv", "text/csv", use_container_width=True)
 
-# Acceso básico con contraseña compartida para no dejar la app abierta sin control.
-app_password = APP_PASSWORD
-if app_password:
-    if not st.session_state.get("authenticated", False):
-        st.markdown('<div class="hero"><h1>Valorador de contratos</h1><p>Herramienta de valoración económica · Trandecol</p></div>', unsafe_allow_html=True)
-        entered = st.text_input("Contraseña de acceso", type="password")
-        if st.button("Ingresar", type="primary"):
-            if entered == app_password:
-                st.session_state["authenticated"] = True
-                st.rerun()
-            else:
-                st.error("Contraseña incorrecta.")
-        st.stop()
+# La autorización precede a cualquier acceso a la base de datos.
+perfil_activo = autenticar()
+supabase = get_supabase_client(SUPABASE_URL, SUPABASE_KEY)
+profiles = load_profiles()
 
 st.markdown("""
 <div class="hero">
@@ -476,16 +539,12 @@ with st.sidebar:
     st.info("Los contratos y sus porcentajes se guardan automáticamente en la base de datos compartida.")
     st.markdown("---")
     st.markdown("**Nota de seguridad**")
-    st.caption("El acceso está protegido con una contraseña compartida. Usa únicamente información autorizada por la empresa.")
+    st.write(f"**Perfil activo:** {perfil_activo}")
+    st.caption("Acceso individual. Usa únicamente información autorizada por la empresa.")
+    st.button("Cerrar sesión", key="cerrar_sesion", on_click=cerrar_sesion)
 
-contracts_tab, normal_tab, inverse_tab, guide_tab, cotizaciones_tab = st.tabs(["📁 Contratos", "🧮 Valoración normal", "↩️ Valoración inversa", "ℹ️ Guía de uso", "📄 Cotizaciones"])
-with contracts_tab:
-    render_contracts()
-with normal_tab:
-    render_normal()
-with inverse_tab:
-    render_inverse()
-with guide_tab:
+def render_guide():
+    exigir_gobierno()
     st.subheader("Cómo utilizar el aplicativo")
     st.markdown("""
     1. Ingresa a **Contratos** y crea un contrato con un nombre identificable.
@@ -499,5 +558,23 @@ with guide_tab:
     """)
     st.warning("La aplicación replica las fórmulas identificadas en el archivo entregado. Antes de usar resultados para presentar ofertas o comprometer valores contractuales, valida los porcentajes y el tratamiento tributario aplicable.")
 
-with cotizaciones_tab:
-    render_cotizaciones(supabase)
+# Únicamente se ejecutan los módulos autorizados para el perfil autenticado.
+if perfil_activo in GOBIERNO:
+    contracts_tab, normal_tab, inverse_tab, guide_tab, cotizaciones_tab = st.tabs(
+        ["📁 Contratos", "🧮 Valoración normal", "↩️ Valoración inversa", "ℹ️ Guía de uso", "📄 Cotizaciones"])
+    with contracts_tab:
+        render_contracts()
+    with normal_tab:
+        render_normal()
+    with inverse_tab:
+        render_inverse()
+    with guide_tab:
+        render_guide()
+    with cotizaciones_tab:
+        render_cotizaciones(supabase)
+else:
+    normal_tab, cotizaciones_tab = st.tabs(["🧮 Valoración normal", "📄 Cotizaciones"])
+    with normal_tab:
+        render_normal()
+    with cotizaciones_tab:
+        render_cotizaciones(supabase)

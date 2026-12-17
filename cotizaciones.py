@@ -22,6 +22,15 @@ DEFAULTS = json.loads((BASE / "cotizacion_defaults.json").read_text(encoding="ut
 TIPOS = ["Pickup doble cabina", "Camioneta SUV", "Automóvil", "Campero", "Van", "Microbús", "Buseta", "Bus", "Otro"]
 MESES = "enero febrero marzo abril mayo junio julio agosto septiembre octubre noviembre diciembre".split()
 
+COMBUSTIBLES = ["Diésel", "Gasolina", "Eléctrico"]
+SUSTITUCION_DEFAULT = "Reemplazo inmediato del vehículo y/o conductor en caso de falla mecánica, siniestro, inmovilización o cualquier circunstancia que afecte el servicio, sin costo adicional para la entidad."
+
+def texto_combustibles(seleccion):
+    opciones = [v for v in COMBUSTIBLES if v in seleccion]
+    if not opciones:
+        return ""
+    return (", ".join(opciones[:-1]) + " o " + opciones[-1] if len(opciones)>1 else opciones[0]) + "."
+
 UNIDADES = {"Mensual": ("mensual", "mes"), "Día": ("diario", "día"), "Hora": ("por hora", "hora")}
 
 def unidad(item):
@@ -113,7 +122,8 @@ def generar_documento(data, items):
             assert _replace(c.paragraphs[0], k, v), k
     for row in doc.tables[2].rows:
         for k,v in {"TEC_TIPO": data["tipo_tec"],"TEC_CANTIDAD": data["cantidad_tec"],
-                    "TEC_MODELO":data["modelo"],"TEC_DISPONIBILIDAD":data["disponibilidad"]}.items():
+                    "TEC_MODELO":data["modelo"],"TEC_DISPONIBILIDAD":data["disponibilidad"],
+                    "TEC_COMBUSTIBLE":data["combustible"],"TEC_SUSTITUCION":data["sustitucion"]}.items():
             for p in row.cells[1].paragraphs:
                 _replace(p,k,v)
     remaining = "".join(doc.element.body.xpath(".//w:t/text()"))
@@ -240,12 +250,19 @@ def render_cotizaciones(client):
         tipo_tec=st.text_input("Tipo de vehículo",DEFAULTS["tipo_tec"],key="cot_tec_tipo")
         cantidad_tec=cantidad_texto(n) + "."
         st.write("**Cantidad de vehículos:** " + cantidad_tec)
+        st.markdown("**Tipo de combustible**")
+        seleccion = []
+        for opcion, columna in zip(COMBUSTIBLES, st.columns(3)):
+            if columna.checkbox(opcion, value=True, key=f"cot_comb_{opcion}"):
+                seleccion.append(opcion)
+        combustible=texto_combustibles(seleccion)
         modelo=st.text_input("Modelo",DEFAULTS["modelo"],key="cot_tec_model")
+        sustitucion=st.text_area("Sustitución",SUSTITUCION_DEFAULT,height=120,key="cot_tec_sustitucion")
         resto_default="disponibilidad permanente, "+DEFAULTS["disponibilidad"].split(",",1)[1].strip()
         resto=st.text_area("Disponibilidad: horario, días y demás condiciones",resto_default,key="cot_tec_disp_cond")
         disponibilidad=disponibilidad_prefijo(n)+(": "+resto.strip() if resto.strip() else ".")
         st.caption("Así aparecerá en la matriz: "+disponibilidad)
-        data=dict(fecha=fecha,cliente=cliente.strip(),vigencia=vigencia,dias=dias,servicio=servicio,vehiculo=vehiculo,garantias=garantias,tipo_tec=tipo_tec,cantidad_tec=cantidad_tec,modelo=modelo,disponibilidad=disponibilidad)
+        data=dict(fecha=fecha,cliente=cliente.strip(),vigencia=vigencia,dias=dias,servicio=servicio,vehiculo=vehiculo,garantias=garantias,tipo_tec=tipo_tec,cantidad_tec=cantidad_tec,modelo=modelo,disponibilidad=disponibilidad,combustible=combustible,sustitucion=sustitucion.strip())
         clean=[dict(i,tipo=i.get("otro","").strip() if i["tipo"]=="Otro" else i["tipo"]) for i in items]
         if clean:
             st.dataframe(pd.DataFrame([{"Tipo":i["tipo"],"Cantidad":i["cantidad"],"Descripción":i["descripcion"],"Unidad":unidad(i)[1],"Unitario":moneda(i["valor"]),"Total":moneda(i["valor"]*i["cantidad"])} for i in clean]),hide_index=True,use_container_width=True)
