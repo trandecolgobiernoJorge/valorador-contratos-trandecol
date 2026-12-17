@@ -436,10 +436,11 @@ def render_normal():
                 st.warning("El precio objetivo cubre los costos, pero no genera utilidad.")
             else:
                 st.success("Precio objetivo alcanzado conservando los demás porcentajes del contrato.")
-        st.markdown("**Desglose de conceptos**")
-        st.dataframe(make_table(rows), use_container_width=True, hide_index=True, height=520)
-        csv = pd.DataFrame(rows, columns=["Concepto", "Base de cálculo", "Porcentaje", "Valor"])[["Concepto", "Valor"]].to_csv(index=False).encode("utf-8-sig")
-        st.download_button("⬇ Descargar resultado en CSV", csv, "valoracion_normal.csv", "text/csv", use_container_width=True)
+        if perfil_activo in GOBIERNO:
+            st.markdown("**Desglose de conceptos**")
+            st.dataframe(make_table(rows), use_container_width=True, hide_index=True, height=520)
+            csv = pd.DataFrame(rows, columns=["Concepto", "Base de cálculo", "Porcentaje", "Valor"])[["Concepto", "Valor"]].to_csv(index=False).encode("utf-8-sig")
+            st.download_button("⬇ Descargar resultado en CSV", csv, "valoracion_normal.csv", "text/csv", use_container_width=True)
         agregar_valor_cotizacion(grand_total, profile)
 
 def render_inverse():
