@@ -323,7 +323,7 @@ def make_table(rows):
     return df
 
 def calcular_precio_objetivo(subtotal, rates, base_total_keys, gran_total_objetivo):
-    """Despeja la utilidad como porcentaje del total antes de IVA."""
+    """Despeja la utilidad como porcentaje del subtotal (base para calcular el IVA)."""
     if gran_total_objetivo <= 0 or rates["IVA"] <= -100:
         raise ValueError("El gran total objetivo debe ser positivo y el IVA válido.")
     total = gran_total_objetivo / (1 + rates["IVA"] / 100)
@@ -420,7 +420,7 @@ def render_normal():
         st.markdown("**2. Resultado de la valoración**")
         m1, m2, m3 = st.columns(3)
         m1.metric("Costo directo", money(direct_cost))
-        m2.metric("TOTAL antes de IVA", money(total))
+        m2.metric("SUBTOTAL", money(total))
         m3.metric("GRAN TOTAL", money(grand_total))
         if usar_objetivo:
             col_utilidad, col_porcentaje = st.columns(2)
@@ -515,7 +515,7 @@ def render_inverse():
         st.markdown("**2. Resultado de la valoración**")
         m1, m2, m3 = st.columns(3)
         m1.metric("GRAN TOTAL ingresado", money(grand_total))
-        m2.metric("TOTAL antes de IVA", money(total))
+        m2.metric("SUBTOTAL", money(total))
         m3.metric("COSTO DIRECTO calculado", money(direct_cost))
         st.markdown("**Desglose de conceptos**")
         st.dataframe(make_table(rows), use_container_width=True, hide_index=True, height=520)
